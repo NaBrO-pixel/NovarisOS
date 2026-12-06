@@ -154,12 +154,11 @@ static void unref_nl(int p, int reader, int writer) {
  * in flight is holding the node open, and a node whose last opener
  * disappeared without saying so is a file that never goes away. */
 static void drop_inflight(const fdpass64_t* f) {
-    if (f->kind == FD64_FILE) ramfs64_unref_node(f->node);
-    else {
-        pipe64_unref(f->rx, 1, 0);
-        pipe64_unref(f->tx, 0, 1);
-    }
-    if (f->kind == FD64_INET) inet64_unref(f->sock);
+    /* All of what sendmsg took - a /dev/wm window, an epoll set and an
+     * eventfd as well as the node, pipe ends and inet socket this used to
+     * release - through the one function sendmsg and recvmsg also undo
+     * with, so the three cannot drift apart again. */
+    syscall64_fdpass_release(f);
 }
 
 static int send_fds_nl(int p, const fdpass64_t* in, int n) {

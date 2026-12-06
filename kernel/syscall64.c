@@ -379,6 +379,29 @@ void syscall64_eventfd_ref(int id) { if (eventfd_valid(id)) efds[id].refs++; }
 
 static void eventfd_unref(int id) { if (eventfd_valid(id)) efds[id].refs--; }
 
+/* Gives back every reference sendmsg took for one passed descriptor: a
+ * file's node - and its /dev/wm window, if it names one - or the pipe
+ * ends of anything else, plus the inet socket, epoll set or eventfd it
+ * carries. For a descriptor that is in flight and will never be installed:
+ * sendmsg's queue was full, recvmsg had nowhere to put it, or the pipe it
+ * was queued on died with it unread (pipe64.c). Releasing
+ * only some of these left the rest counted once too many and never freed
+ * - a refused window never left the screen. The window goes before the
+ * node, as in close(), because the check reads the node. */
+void syscall64_fdpass_release(const fdpass64_t* f) {
+    if (f->kind == FD64_FILE) {
+        if (f->node >= 0 && ramfs64_device(f->node) == RAMFS64_DEV_WM && f->pos)
+            wmdev64_close((int)f->pos - 1);
+        ramfs64_unref_node(f->node);
+    } else {
+        pipe64_unref(f->rx, 1, 0);
+        pipe64_unref(f->tx, 0, 1);
+    }
+    if (f->kind == FD64_INET)    inet64_unref(f->sock);
+    if (f->kind == FD64_EPOLL)   epoll64_unref(f->sock);
+    if (f->kind == FD64_EVENTFD) eventfd_unref(f->sock);
+}
+
 static int64_t eventfd_write(int fd, const void* buf, uint64_t n);
 
 static void fd_take_ref(int fd) {
@@ -5631,8 +5654,12 @@ static uint64_t dispatch_body(syscall64_args_t* args) {
                         carried[ncarried].pos  = fds[sfd].pos;
                         carried[ncarried].rx   = fds[sfd].rx;
                         carried[ncarried].tx   = fds[sfd].tx;
+                        /* The inet socket, epoll set or eventfd behind
+                         * it. An eventfd used to travel as -1 and arrive
+                         * as a counter that was no counter. */
                         carried[ncarried].sock = (fds[sfd].kind == FD64_INET ||
-                                                  fds[sfd].kind == FD64_EPOLL)
+                                                  fds[sfd].kind == FD64_EPOLL ||
+                                                  fds[sfd].kind == FD64_EVENTFD)
                                                ? fds[sfd].sock : -1;
                         /* O_NONBLOCK belongs to the open file on Linux,
                          * so a passed descriptor arrives with it. Wine's
@@ -5677,15 +5704,7 @@ static uint64_t dispatch_body(syscall64_args_t* args) {
              * node reference for a file and a pipe reference for
              * anything else, so releasing everything as a pipe leaks the
              * node and gives back ends that were never taken. */
-            for (int k = 0; k < ncarried; k++) {
-                if (carried[k].kind == FD64_FILE)
-                    ramfs64_unref_node(carried[k].node);
-                else {
-                    pipe64_unref(carried[k].rx, 1, 0);
-                    pipe64_unref(carried[k].tx, 0, 1);
-                }
-                if (carried[k].kind == FD64_INET) inet64_unref(carried[k].sock);
-            }
+            for (int k = 0; k < ncarried; k++) syscall64_fdpass_release(&carried[k]);
             /* Worth a line whether or not tracing is on. Wine's
              * send_fd() treats anything but success as fatal, and the
              * receiving wineserver has no way to tell a descriptor that
@@ -5860,20 +5879,14 @@ static uint64_t dispatch_body(syscall64_args_t* args) {
                 /* No room. The descriptors are already the receiver's -
                  * the sender gave them away - so they are closed rather
                  * than lost, and MSG_CTRUNC says what happened. */
-                for (int k = 0; k < ngot; k++) {
-                    pipe64_unref(got[k].rx, 1, 0);
-                    pipe64_unref(got[k].tx, 0, 1);
-                    if (got[k].kind == FD64_INET) inet64_unref(got[k].sock);
-                }
+                for (int k = 0; k < ngot; k++) syscall64_fdpass_release(&got[k]);
                 msg->msg_flags = MSG_CTRUNC_;
                 msg->msg_controllen = 0;
             } else {
                 for (int k = 0; k < ngot; k++) {
                     int nfd = fd_alloc(3);
                     if (nfd < 0) {
-                        pipe64_unref(got[k].rx, 1, 0);
-                        pipe64_unref(got[k].tx, 0, 1);
-                        if (got[k].kind == FD64_INET) inet64_unref(got[k].sock);
+                        syscall64_fdpass_release(&got[k]);
                         msg->msg_flags = MSG_CTRUNC_;
                         continue;
                     }
@@ -5884,7 +5897,9 @@ static uint64_t dispatch_body(syscall64_args_t* args) {
                     fds[nfd].pos      = got[k].pos;
                     fds[nfd].rx       = got[k].rx;
                     fds[nfd].tx       = got[k].tx;
-                    fds[nfd].sock     = got[k].kind == FD64_INET
+                    fds[nfd].sock     = (got[k].kind == FD64_INET ||
+                                         got[k].kind == FD64_EPOLL ||
+                                         got[k].kind == FD64_EVENTFD)
                                       ? got[k].sock : -1;
 #ifdef CHROME64_STALL_SECS
                     if (got[k].kind == FD64_INET && inet64_watched(got[k].sock)) {

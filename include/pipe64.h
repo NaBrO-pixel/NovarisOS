@@ -77,6 +77,11 @@ typedef struct {
     int      nonblock;          /* O_NONBLOCK, which travels with it */
 } fdpass64_t;
 
+/* Gives back every reference sendmsg took for one passed descriptor that
+ * will never be installed (syscall64.c): its node and /dev/wm window, or
+ * its pipe ends, and the inet socket, epoll set or eventfd it carries. */
+void syscall64_fdpass_release(const fdpass64_t* f);
+
 void pipe64_init(void);
 
 /* A new pipe with no ends attached yet, or -1 if the table or the heap

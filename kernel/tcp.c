@@ -105,6 +105,9 @@ typedef struct {
     uint32_t    dupacks;
     uint32_t    recover;            /* snd_next when fast recovery began */
     int         in_recovery;
+    /* A partial ACK in recovery: the next hole is due, sent once the ACK
+     * has retired what it covers - see tcp_receive. */
+    int         hole_due;
 
     /* Reassembly (Milestone 98): segments that arrived ahead of a gap,
      * kept until the gap is filled instead of dropped - so one lost
@@ -364,6 +367,7 @@ static void cc_init(tcp_conn_t* c) {
     c->ssthresh = 0xFFFFFFFFu;
     c->dupacks = 0;
     c->in_recovery = 0;
+    c->hole_due = 0;
 }
 
 /* Every ACK: `data` bytes newly acknowledged, `seg_len` the bytes the
@@ -400,7 +404,12 @@ static void cc_on_ack(tcp_conn_t* c, uint32_t ack, uint32_t data,
             c->in_recovery = 0;
             c->cwnd = c->ssthresh;
         } else {
-            retransmit_first(c);                /* the next hole */
+            /* The next hole - which starts at `ack`. Not sent from here:
+             * tcp_receive has not yet retired what this ACK covers, so
+             * snd_unacked and snd_head still point at the segment just
+             * acknowledged, and retransmit_first would resend that one
+             * while the real hole waited for the timer. */
+            c->hole_due = 1;
         }
         return;
     }
@@ -420,6 +429,7 @@ static void cc_on_timeout(tcp_conn_t* c) {
     c->cwnd = TCP_MSS;
     c->dupacks = 0;
     c->in_recovery = 0;
+    c->hole_due = 0;
 }
 
 /* The oldest unacknowledged segment, sent again without moving snd_next. */
@@ -511,6 +521,13 @@ static void tcp_receive(uint32_t src_ip, uint32_t dest_ip,
                    ((c->pending_flags & (TCP_SYN | TCP_FIN)) ? 1 : 0), ack)) {
             c->pending_len = 0;
             c->pending_flags = 0;
+        }
+        /* A partial ACK's retransmission, now that snd_unacked and
+         * snd_head have moved past what it acknowledged: the hole at
+         * `ack`, not the data in front of it. */
+        if (c->hole_due) {
+            c->hole_due = 0;
+            retransmit_first(c);
         }
     }
 
