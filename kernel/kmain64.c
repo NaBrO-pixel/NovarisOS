@@ -124,6 +124,8 @@ extern const unsigned char socktest64_elf[];
 extern const unsigned long socktest64_elf_len;
 extern const unsigned char scm64_elf[];
 extern const unsigned long scm64_elf_len;
+extern const unsigned char fdq64_elf[];
+extern const unsigned long fdq64_elf_len;
 extern const unsigned char shm64_elf[];
 extern const unsigned long shm64_elf_len;
 extern const unsigned char clock64_elf[];
@@ -4793,6 +4795,88 @@ void kernel_main(uint32_t magic, void* mbi) {
         serial64_putdec(pipe64_live());
         serial64_puts(" pipes still open\n");
         check("and nothing leaked", pipe64_live() == 0);
+    }
+
+    /* --- layer 36b: a refused descriptor (Milestone 115) ------------- */
+    /* sendmsg takes a reference on everything behind a descriptor it
+     * carries before it knows the receiver's queue has room, and has to
+     * give them back when it has not. It gave back only some: a /dev/wm
+     * descriptor's window or input listener kept one reference per
+     * refused send and was never freed - a window stayed on the desktop
+     * after its process had gone - and the same for epoll sets and
+     * eventfds. fdq64 makes a listener (the same reference as a window,
+     * and it paints nothing: a window would wake the compositor, which
+     * paints the desktop over the pattern tools/fbtest.py checks at the
+     * end), sends its descriptor until the queue (PIPE64_INFLIGHT)
+     * refuses, and exits; afterwards /dev/wm must hold as many windows
+     * and listeners as before. */
+    layer("a refused descriptor");
+    {
+        const uint64_t STACK_TOP   = 0x00007FFFFFFF0000ULL;
+        const uint64_t STACK_PAGES = 64;
+        vmspace64_t kspace;
+        elf64_info_t info;
+        uint64_t i, rsp;
+        int rc, stack_ok = 1, pid, wm_before;
+        proc64_t* p;
+        static const char* const fdq_argv[] = { "/fdq64", 0 };
+
+        ramfs64_init();
+        ramfs64_seed_from_initrd();
+        syscall64_reset_files();
+        signal64_reset();
+        sched64_init();
+        proc64_init();
+        pipe64_init();
+        sock64_init();
+        vmspace64_kernel_space(&kspace);
+        /* ramfs64_init put back only /dev/null and /dev/console. */
+        check("the window device is there", wmdev64_register());
+        wm_before = wmdev64_live_count();
+
+        pid = proc64_create();
+        proc64_set_current(pid);
+        p = proc64_current();
+
+        check("a space for it", vmspace64_create(&p->space) != 0);
+        rc = elf64_load(fdq64_elf, fdq64_elf_len, &p->space, &info);
+        check("the refused-descriptor program loaded", rc == ELF64_OK);
+        for (i = 0; i < STACK_PAGES; i++) {
+            uint64_t f = pmm64_alloc_frame();
+            if (!f || vmspace64_map(&p->space,
+                                    STACK_TOP - (i + 1) * PAGE64_SIZE, f,
+                                    PAGE64_PRESENT | PAGE64_WRITE |
+                                    PAGE64_USER) != PAGING64_OK)
+                stack_ok = 0;
+        }
+        check("a stack for it", stack_ok);
+        uspace64_reset(&p->space, info.brk_start);
+        rsp = uspace64_build_stack(&p->space, STACK_TOP, STACK_PAGES,
+                                   fdq_argv, &info, 0, 0);
+        {
+            registers64_t first;
+            for (i = 0; i < sizeof(first) / 8; i++)
+                ((uint64_t*)&first)[i] = 0;
+            sched64_add_frame_for(&first, &p->space, 0, pid);
+            sched64_set_current(0);
+        }
+
+        serial64_puts("NOVARIS64: --- its output follows ---\n");
+        vmspace64_switch(&p->space);
+        enter_user_mode64(info.entry, rsp, 0);
+        vmspace64_switch(&kspace);
+        serial64_puts("NOVARIS64: --- end of its output ---\n");
+
+        check("the queue filled and refused the rest",
+              syscall64_exit_code() == 117);
+        serial64_puts("NOVARIS64: /dev/wm = ");
+        serial64_putdec((uint64_t)wm_before);
+        serial64_puts(" before, ");
+        serial64_putdec((uint64_t)wmdev64_live_count());
+        serial64_puts(" windows and listeners after\n");
+        check("and the listener went when its process did",
+              wmdev64_live_count() == wm_before);
+        check("with no pipe left behind", pipe64_live() == 0);
     }
 
     /* --- layer 37: shared memory (Milestone 78) ---------------------- */

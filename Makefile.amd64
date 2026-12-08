@@ -145,6 +145,7 @@ OBJS = $(BUILD_DIR)/boot64.o \
        $(BUILD_DIR)/pipetest64_blob.o \
        $(BUILD_DIR)/socktest64_blob.o \
        $(BUILD_DIR)/scm64_blob.o \
+       $(BUILD_DIR)/fdq64_blob.o \
        $(BUILD_DIR)/shm64_blob.o \
        $(BUILD_DIR)/novac64_blob.o \
        $(BUILD_DIR)/inet64_blob.o \
@@ -488,6 +489,19 @@ $(BUILD_DIR)/scm64_blob.c: $(BUILD_DIR)/scm64.elf userland/embed64.py
 	python3 userland/embed64.py $< $@ scm64_elf
 
 $(BUILD_DIR)/scm64_blob.o: $(BUILD_DIR)/scm64_blob.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# A refused descriptor gives back what it took (Milestone 115): NovarisOS
+# only, checked by the kernel layer that runs it.
+$(BUILD_DIR)/fdq64.elf: userland/fdq64.c | $(BUILD_DIR)
+	gcc -static -O2 -o $@ $<
+	@file $@ | grep -q "statically linked" \
+	    || (echo "ERROR: $@ is not static"; false)
+
+$(BUILD_DIR)/fdq64_blob.c: $(BUILD_DIR)/fdq64.elf userland/embed64.py
+	python3 userland/embed64.py $< $@ fdq64_elf
+
+$(BUILD_DIR)/fdq64_blob.o: $(BUILD_DIR)/fdq64_blob.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # A file with no name, shared between two processes (Milestone 78).

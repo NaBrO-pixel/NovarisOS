@@ -103,6 +103,7 @@ int  wmdev64_listen(void);               /* a listener for the caller's process 
  * window. -2 (-ENOENT) if no window has that id. */
 int  wmdev64_attach(uint64_t id);
 void wmdev64_close(int h);
+int  wmdev64_live_count(void);     /* windows and listeners that exist now */
 void wmdev64_ref(int h);                 /* one more descriptor names it */
 
 int  wmdev64_screen(struct wm64_rect* out);

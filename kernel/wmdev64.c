@@ -562,6 +562,15 @@ void wmdev64_close(int h) {
     spin64_release(&wm_lock, fl);
 }
 
+/* How many windows and input listeners exist - what descriptors on
+ * /dev/wm hold. Milestone 115's fd-queue layer counts them before and
+ * after a program, to see none was left behind. */
+int wmdev64_live_count(void) {
+    int n = nwindows;
+    for (int i = 0; i < WM64_MAX_LISTENERS; i++) if (listeners[i].used) n++;
+    return n;
+}
+
 void wmdev64_ref(int h) {
     uint64_t fl = spin64_acquire(&wm_lock);
     if (h >= WM64_LISTENER_BASE && h < WM64_LISTENER_BASE + WM64_MAX_LISTENERS) {
