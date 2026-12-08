@@ -769,9 +769,17 @@ $(BUILD_DIR)/test/wm_test: tests/wm_host_test.c kernel/desktop.c \
 	mkdir -p $(BUILD_DIR)/test
 	$(CC) $(HOST_CFLAGS) -o $@ tests/wm_host_test.c $(WM_TEST_SRCS)
 
+# TCP's loss recovery, driven on the host. kernel/tcp.c is #included by
+# the test (its receive path and checksum are static), with the layer
+# below stubbed so every segment it sends is recorded.
+$(BUILD_DIR)/test/tcp_test: tests/tcp_host_test.c kernel/tcp.c $(HEADERS)
+	mkdir -p $(BUILD_DIR)/test
+	$(CC) $(HOST_CFLAGS) -o $@ tests/tcp_host_test.c
+
 # The PE test loads binaries out of build/user, so they have to exist.
 test: $(BUILD_DIR)/test/format_test $(BUILD_DIR)/test/pe_test \
         $(BUILD_DIR)/test/wm_test $(BUILD_DIR)/test/fat32_test \
+        $(BUILD_DIR)/test/tcp_test \
         $(BUILD_DIR)/user/hellowin.exe $(BUILD_DIR)/user/lowbase.exe \
         $(BUILD_DIR)/user/guiapp.exe $(BUILD_DIR)/user/hello64.exe
 	@echo "=== printf/dtoa engine ==="
@@ -804,6 +812,8 @@ test: $(BUILD_DIR)/test/format_test $(BUILD_DIR)/test/pe_test \
 	@echo
 	@echo "=== window manager / desktop shell ==="
 	@$(BUILD_DIR)/test/wm_test --shots $(BUILD_DIR)/test
+	@echo
+	@$(BUILD_DIR)/test/tcp_test
 
 # Boots the ISO and drives the shell, asserting on the serial transcript.
 # Slow (a couple of minutes) and needs qemu-system-i386.
